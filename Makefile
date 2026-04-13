@@ -1,0 +1,1 @@
+obj-$(CONFIG_I2C_LCD_DRIVER) += i2c-lcd.o
