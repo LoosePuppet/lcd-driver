@@ -1,0 +1,5 @@
+config I2C_LCD_DRIVER
+    tristate "i2c_lcd_driver"
+    default n
+    help
+        This options enables a simple platform driver for i2c connected lcd
