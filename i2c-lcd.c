@@ -19,7 +19,6 @@ struct lcd_dev {
     struct class *dev_class;
     struct device *dev;
     struct gpio_desc *led_gpiod;
-    struct timer_list mytimer;
     dev_t chdev;
     struct mutex lock;
     int pos;
@@ -70,30 +69,19 @@ int lcd_print(struct i2c_client *client, char *text, int off)
 
 int lcd_clear(struct i2c_client *client)
 {
-    if(send(client, LCD_DISPLAYCONTROL | LCD_DISPLAYON | LCD_CURSORON | LCD_BLINKON, 0)){
+    if(send(client, 0x0f, 0)){
         pr_info("Clear fail\n");
         return -EIO;
     }
-    if(send(client, LCD_CLEARDISPLAY, 0)){
+    if(send(client, 0x01, 0)){
         pr_info("Clear fail\n");
         return -EIO;
     }
     udelay(2000);
 
-    if(lcd_print(client, "                ", 0))
-        return -EIO;
-
-    if(send(client, LCD_DISPLAYCONTROL | LCD_DISPLAYON | LCD_CURSORON | LCD_BLINKON, 0)){
-        pr_info("Clear fail\n");
-        return -EIO;
-    }
-    if(send(client, LCD_CLEARDISPLAY, 0)){
-        pr_info("Clear fail\n");
-        return -EIO;
-    }
-    udelay(2000);
     return 0;
 }
+
 
 static int lcd_init(struct i2c_client *client)
 {
@@ -116,7 +104,7 @@ static int lcd_init(struct i2c_client *client)
         pr_err("Failed to set lcd to 4 bit mode\n");
         return -EFAULT;
     }
-    if(send(client, LCD_FUNCTIONSET | LCD_1LINE | LCD_5x8DOTS | LCD_4BITMODE, 0)){
+    if(send(client, LCD_FUNCTIONSET | LCD_2LINE | LCD_5x8DOTS | LCD_4BITMODE, 0)){
         pr_err("Failed to set functions\n");
         return -EFAULT;
     }
@@ -144,22 +132,30 @@ static int lcd_open(struct inode *inode, struct file *flip)
 
 static int lcd_release(struct inode *inode, struct file *flip)
 {
-    int ret = 0;
     mdelay(3000);
     struct lcd_dev *ldev = (struct lcd_dev *)flip->private_data;
     int len = strlen(ldev->buffer);
-    while(ldev->pos + 16 < len){
-        ldev->pos += 8;
-        if(lcd_clear(ldev->lcd))
-            return -EIO;
-        if(lcd_print(ldev->lcd, ldev->buffer, ldev->pos))
-            return -EIO;
+    while(ldev->pos + 32 < len){
+        pr_info("Release printing to upper\n");
+        ldev->pos += 16;
+        lcd_clear(ldev->lcd);
+        lcd_print(ldev->lcd, ldev->buffer, ldev->pos);
+        if(ldev->pos+16 < len){
+            pr_info("Printing well to lower row\n");
+            send(ldev->lcd, 0xc0, 0);
+            lcd_print(ldev->lcd, ldev->buffer, ldev->pos+16);
+        }
         mdelay(3000);
     }
     if(lcd_clear(ldev->lcd))
         return -EIO;
-    if(lcd_print(ldev->lcd, ldev->buffer, 0))
-        return -EIO;
+
+    lcd_print(ldev->lcd, ldev->buffer, 0);
+    if(ldev->pos+16 < len){
+        pr_info("Printing well to lower row\n");
+        send(ldev->lcd, 0xc0, 0);
+        lcd_print(ldev->lcd, ldev->buffer, 16);
+    }
 
     return 0;
 }
@@ -180,6 +176,7 @@ static ssize_t lcd_write(struct file *flip, const char __user *user_buffer, size
     mutex_lock(&ldev->lock);
     ldev->pos = 0;
     memset(ldev->buffer, 0, BUF_SIZE-1);
+    pr_info("Size of copy buffer: %d\n", size);
     if(copy_from_user(ldev->buffer, user_buffer, size)){
         pr_err("Failed to copy from buffer\n");
         goto r_bad_copy;
@@ -190,17 +187,13 @@ static ssize_t lcd_write(struct file *flip, const char __user *user_buffer, size
     } else {
         *ptr = '\0';
     }
-    if(size > 16){
-        pr_info("Timer started\n");
-        //mod_timer(&ldev->mytimer, jiffies + msecs_to_jiffies(6000));
-        ldev->timer = 1;
-    } else if(ldev->timer != 0) {
-        pr_info("Timer removed\n");
-        //del_timer(&ldev->mytimer);
-        ldev->timer = 0;
-    }
     lcd_clear(ldev->lcd);
-        lcd_print(ldev->lcd, ldev->buffer, 0);
+    lcd_print(ldev->lcd, ldev->buffer, 0);
+    if(size > 16){
+        pr_info("Printing to lower row\n");
+        send(ldev->lcd, 0xc0, 0);
+        lcd_print(ldev->lcd, ldev->buffer, 16);
+    }
     goto r_good;
 
 r_bad_copy:
@@ -209,22 +202,6 @@ r_bad_copy:
 r_good:
     mutex_unlock(&ldev->lock);
     return size;
-}
-
-void timer_callback(struct timer_list *data)
-{
-    struct lcd_dev *ldev = from_timer(ldev, data, mytimer);
-
-    mutex_lock(&ldev->lock);
-    int len = strlen(ldev->buffer);
-    pr_info("Timer Done\n");
-    //lcd_clear(ldev->lcd);
-    /*ldev->pos += 8;
-    if(ldev->pos > len)
-        ldev->pos = 0;
-    lcd_print(ldev->lcd, ldev->buffer, ldev->pos);*/
-    //mod_timer(&ldev->mytimer, jiffies + msecs_to_jiffies(3000));
-    mutex_unlock(&ldev->lock);
 }
 
 static struct file_operations fops = {
@@ -267,7 +244,6 @@ static int lcd_probe(struct i2c_client *client, const struct i2c_device_id *id)
         pr_err("Cannot create device\n");
         goto r_device;
     }
-    timer_setup(&ldev->mytimer, timer_callback, 0);
     return 0;
 
 r_device:
